@@ -11,6 +11,10 @@
 // MISC
 #define _POSIX_SOURCE 1 // POSIX compliant source
 #define BUF_SIZE 256
+#define FLAG 0x7E
+#define A 0x01
+#define C 0x07
+#define BCC 0X06
 
 ////////////////////////////////////////////////
 // LLOPEN
@@ -33,10 +37,11 @@ int llOpenTx(LinkLayer llParameters)
     // Create string to send
     unsigned char buf[BUF_SIZE] = {0};
 
-    for (int i = 0; i < BUF_SIZE; i++)
-    {
-        buf[i] = 'a' + i % 26;
-    }
+    buf[0] = FLAG;
+    buf[1] = A;
+    buf[2] = C;
+    buf[3] = BCC;
+    buf[4] = FLAG;
 
     // In non-canonical mode, '\n' does not end the writing.
     // Test this condition by placing a '\n' in the middle of the buffer.
