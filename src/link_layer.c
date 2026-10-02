@@ -7,6 +7,8 @@
 
 #include <stdio.h>
 #include <unistd.h>
+#include <signal.h>
+#include <stdlib.h>
 
 // MISC
 #define _POSIX_SOURCE 1 // POSIX compliant source
@@ -16,8 +18,22 @@
 #define A_RX 0x01
 #define C_SET 0x03
 #define C_UA 0x07
+#define FALSE 0
+#define TRUE 1
+
+int alarmEnabled = FALSE;
+int alarmCount = 0;
+
 
 typedef enum{WAITING_FLAG1, WAITING_A, WAITING_C, WAITING_BCC, WAITING_FLAG2} State;
+
+void alarmHandler(int signal)
+{
+    alarmEnabled = FALSE;
+    alarmCount++;
+
+    printf("Alarm #%d received\n", alarmCount);
+}
 
 ////////////////////////////////////////////////
 // LLOPEN
@@ -28,6 +44,17 @@ int llOpenTx(LinkLayer llParameters)
     // This example code shows how to open the serial port and send a string.
     // TODO: Adapt and extend this code according to the specifications of the project.
     // ----------------------------------------------------
+
+    // Set alarm function handler.
+    // Install the function signal to be automatically invoked when the timer expires,
+    // invoking in its turn the user function alarmHandler
+    struct sigaction act = {0};
+    act.sa_handler = &alarmHandler;
+    if (sigaction(SIGALRM, &act, NULL) == -1)
+    {
+        perror("sigaction");
+        exit(1);
+    }
 
     if (openSerialPort(llParameters.serialPort, llParameters.baudRate) < 0)
     {
@@ -51,72 +78,81 @@ int llOpenTx(LinkLayer llParameters)
     // The whole buffer must be sent even with the '\n'.
     //buf[5] = '\n';
 
-    int bytes = writeBytesSerialPort(buf, 5);
-    printf("%d bytes written to serial port\n", bytes);
-
     volatile int STOP = FALSE;
     State estado = WAITING_FLAG1;
     unsigned char a, c;
+    int tries = 0;
 
-    while (STOP == FALSE)
+    while (tries < 3 && STOP == FALSE)
     {
-        unsigned char byte;
-        int nRead = readByteSerialPort(&byte);
-        if (nRead <= 0) continue;
+        int bytes = writeBytesSerialPort(buf, 5);
+        printf("%d bytes written to serial port\n", bytes);
 
-        printf("Byte received: 0x%02X\n", byte);
 
-        if (estado == WAITING_FLAG1) {
-            if (byte == FLAG) {
-                estado = WAITING_A;
+        alarmEnabled = TRUE;
+        alarm(3);
+
+        while(alarmEnabled && STOP == FALSE) {
+
+            unsigned char byte;
+            int nRead = readByteSerialPort(&byte);
+            if (nRead <= 0) continue;
+
+            printf("Byte received: 0x%02X\n", byte);
+
+            if (estado == WAITING_FLAG1) {
+                if (byte == FLAG) {
+                    estado = WAITING_A;
+                }
+            }
+            else if (estado == WAITING_A) {
+                if (byte == A_TX) {
+                    estado = WAITING_C;
+                    a = byte;
+                }
+                else if (byte == FLAG) {
+                }
+                else {
+                    estado = WAITING_FLAG1;
+                }
+            }
+            else if (estado == WAITING_C) {
+                if (byte == C_UA) {
+                    estado = WAITING_BCC;
+                    c = byte;
+                }
+                else if (byte == FLAG) {
+                    estado = WAITING_A;
+                }
+                else {
+                    estado = WAITING_FLAG1;
+                }
+            }
+            else if (estado == WAITING_BCC) {
+                if (byte == (a ^ c)) {
+                    estado = WAITING_FLAG2;
+                }
+                else if (byte == FLAG) {
+                    estado = WAITING_A;
+                }
+                else {
+                    estado = WAITING_FLAG1;
+                }
+            }
+            else if (estado == WAITING_FLAG2) {
+                if (byte == FLAG) {
+                    STOP = TRUE;
+                    printf("UA received: connection established\n"); 
+                }
+                else {
+                    estado = WAITING_FLAG1;
+                }
             }
         }
-        else if (estado == WAITING_A) {
-            if (byte == A_TX) {
-                estado = WAITING_C;
-                a = byte;
-            }
-            else if (byte == FLAG) {
-            }
-            else {
-                estado = WAITING_FLAG1;
-            }
-        }
-        else if (estado == WAITING_C) {
-            if (byte == C_UA) {
-                estado = WAITING_BCC;
-                c = byte;
-            }
-            else if (byte == FLAG) {
-                estado = WAITING_A;
-            }
-            else {
-                estado = WAITING_FLAG1;
-            }
-        }
-        else if (estado == WAITING_BCC) {
-            if (byte == (a ^ c)) {
-                estado = WAITING_FLAG2;
-            }
-            else if (byte == FLAG) {
-                estado = WAITING_A;
-            }
-            else {
-                estado = WAITING_FLAG1;
-            }
-        }
-        else if (estado == WAITING_FLAG2) {
-            if (byte == FLAG) {
-                STOP = TRUE;
-            }
-            else {
-                estado = WAITING_FLAG1;
-            }
-        }
+        alarm(0);
+        tries++;
+
     }
-
-    printf("UA received: connection established\n");
-
     // Wait until all bytes have been written to the serial port
     sleep(1);
 
