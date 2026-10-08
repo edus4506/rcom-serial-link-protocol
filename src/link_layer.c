@@ -79,18 +79,20 @@ int llOpenTx(LinkLayer llParameters)
     //buf[5] = '\n';
 
     volatile int STOP = FALSE;
-    State estado = WAITING_FLAG1;
     unsigned char a, c;
     int tries = 0;
 
-    while (tries < 3 && STOP == FALSE)
+    while (tries < llParameters.nRetransmissions && STOP == FALSE)
     {
+
+        State estado = WAITING_FLAG1;
+
         int bytes = writeBytesSerialPort(buf, 5);
         printf("%d bytes written to serial port\n", bytes);
 
 
         alarmEnabled = TRUE;
-        alarm(3);
+        alarm(llParameters.timeout);
 
         while(alarmEnabled && STOP == FALSE) {
 
@@ -164,6 +166,8 @@ int llOpenTx(LinkLayer llParameters)
     }
 
     printf("Serial port %s closed\n", llParameters.serialPort);
+
+    if (STOP == FALSE) return -1;
 
     return 0;
 }
