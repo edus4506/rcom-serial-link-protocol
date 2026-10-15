@@ -20,9 +20,20 @@
 #define C_UA 0x07
 #define FALSE 0
 #define TRUE 1
+#define ESC 0x7D
+#define XOR_ESC 0x20
+#define C_I0 0x00
+#define C_I1 0x80
+#define C_RR0 0xAA
+#define C_RR1 0xAB
+#define C_REJ0 0x54
+#define C_REJ1 0x55
 
 int alarmEnabled = FALSE;
 int alarmCount = 0;
+
+static LinkLayer ll;
+static int ns = 0;
 
 
 typedef enum{WAITING_FLAG1, WAITING_A, WAITING_C, WAITING_BCC, WAITING_FLAG2} State;
@@ -35,6 +46,69 @@ void alarmHandler(int signal)
     printf("Alarm #%d received\n", alarmCount);
 }
 
+int sendSframe(unsigned char a, unsigned char c) {
+    unsigned char bcc = a^c;
+
+    unsigned char buffer[5];
+    buffer[0] = FLAG;
+    buffer[1] = a;
+    buffer[2] = c;
+    buffer[3] = bcc;
+    buffer[4] = FLAG;
+
+    int bytes = writeBytesSerialPort(buffer, 5);
+
+    if (bytes != 5) {
+        return -1;
+    }
+
+    printf("%d bytes written to serial port\n", bytes);
+
+    return 0;
+} 
+
+int readSframe(unsigned char a, unsigned char c1, unsigned char c2)
+{
+    State estado = WAITING_FLAG1;
+    unsigned char c = 0;
+
+    while (alarmEnabled) {
+        unsigned char byte;
+        if (readByteSerialPort(&byte) <= 0) continue;
+
+        printf("Byte received: 0x%02X\n", byte);
+
+        if (estado == WAITING_FLAG1) {
+            if (byte == FLAG) estado = WAITING_A;
+        }
+        else if (estado == WAITING_A) {
+            if (byte == a) estado = WAITING_C;
+            else if (byte == FLAG) { }
+            else estado = WAITING_FLAG1;
+        }
+        else if (estado == WAITING_C) {
+            if (byte == c1 || byte == c2) {
+                c = byte;
+                estado = WAITING_BCC;
+            }
+            else if (byte == FLAG) estado = WAITING_A;
+            else estado = WAITING_FLAG1;
+        }
+        else if (estado == WAITING_BCC) {
+            if (byte == (a ^ c)) estado = WAITING_FLAG2;
+            else if (byte == FLAG) estado = WAITING_A;
+            else estado = WAITING_FLAG1;
+        }
+        else if (estado == WAITING_FLAG2) {
+            if (byte == FLAG) return c;
+            else estado = WAITING_FLAG1;
+        }
+    }
+
+    return -1;
+}
+
+
 ////////////////////////////////////////////////
 // LLOPEN
 ////////////////////////////////////////////////
@@ -44,6 +118,8 @@ int llOpenTx(LinkLayer llParameters)
     // This example code shows how to open the serial port and send a string.
     // TODO: Adapt and extend this code according to the specifications of the project.
     // ----------------------------------------------------
+
+    ll = llParameters;
 
     // Set alarm function handler.
     // Install the function signal to be automatically invoked when the timer expires,
@@ -64,110 +140,47 @@ int llOpenTx(LinkLayer llParameters)
 
     printf("Serial port %s opened\n", llParameters.serialPort);
 
-    // Create string to send
-    unsigned char buf[5];
-
-    buf[0] = FLAG;
-    buf[1] = A_TX; 
-    buf[2] = C_SET;
-    buf[3] = (A_TX ^ C_SET);
-    buf[4] = FLAG; 
 
     // In non-canonical mode, '\n' does not end the writing.
     // Test this condition by placing a '\n' in the middle of the buffer.
     // The whole buffer must be sent even with the '\n'.
-    //buf[5] = '\n';
 
     volatile int STOP = FALSE;
-    unsigned char a, c;
     int tries = 0;
 
     while (tries < llParameters.nRetransmissions && STOP == FALSE)
     {
 
-        State estado = WAITING_FLAG1;
 
-        int bytes = writeBytesSerialPort(buf, 5);
-        printf("%d bytes written to serial port\n", bytes);
-
+        if (sendSframe(A_TX, C_SET) != 0) {
+            closeSerialPort();
+            return -1;
+        }
+        
 
         alarmEnabled = TRUE;
         alarm(llParameters.timeout);
 
-        while(alarmEnabled && STOP == FALSE) {
-
-            unsigned char byte;
-            int nRead = readByteSerialPort(&byte);
-            if (nRead <= 0) continue;
-
-            printf("Byte received: 0x%02X\n", byte);
-
-            if (estado == WAITING_FLAG1) {
-                if (byte == FLAG) {
-                    estado = WAITING_A;
-                }
-            }
-            else if (estado == WAITING_A) {
-                if (byte == A_TX) {
-                    estado = WAITING_C;
-                    a = byte;
-                }
-                else if (byte == FLAG) {
-                }
-                else {
-                    estado = WAITING_FLAG1;
-                }
-            }
-            else if (estado == WAITING_C) {
-                if (byte == C_UA) {
-                    estado = WAITING_BCC;
-                    c = byte;
-                }
-                else if (byte == FLAG) {
-                    estado = WAITING_A;
-                }
-                else {
-                    estado = WAITING_FLAG1;
-                }
-            }
-            else if (estado == WAITING_BCC) {
-                if (byte == (a ^ c)) {
-                    estado = WAITING_FLAG2;
-                }
-                else if (byte == FLAG) {
-                    estado = WAITING_A;
-                }
-                else {
-                    estado = WAITING_FLAG1;
-                }
-            }
-            else if (estado == WAITING_FLAG2) {
-                if (byte == FLAG) {
-                    STOP = TRUE;
-                    printf("UA received: connection established\n"); 
-                }
-                else {
-                    estado = WAITING_FLAG1;
-                }
-            }
+        if (readSframe(A_TX, C_UA, C_UA) >= 0) {
+            STOP = TRUE;
+            printf("UA received: connection established\n");
         }
         alarm(0);
         tries++;
-
     }
-    // Wait until all bytes have been written to the serial port
-    sleep(1);
 
-    // Close serial port
-    if (closeSerialPort() < 0)
-    {
-        perror("closeSerialPort");
+    if (STOP == FALSE){
+        // Close serial port
+        if (closeSerialPort() < 0)
+        {
+            perror("closeSerialPort");
+            return -1;
+        }
+
+        printf("Serial port %s closed\n", llParameters.serialPort);
+    
         return -1;
     }
-
-    printf("Serial port %s closed\n", llParameters.serialPort);
-
-    if (STOP == FALSE) return -1;
 
     return 0;
 }
@@ -178,6 +191,8 @@ int llOpenRx(LinkLayer llParameters)
     // This example code shows how to open the serial port and receive a string.
     // TODO: Adapt and extend this code according to the specifications of the project.
     // ----------------------------------------------------
+
+    ll = llParameters;
 
     if (openSerialPort(llParameters.serialPort, llParameters.baudRate) < 0)
     {
@@ -193,95 +208,16 @@ int llOpenRx(LinkLayer llParameters)
     // It must be changed in order to respect the specifications of the protocol indicated in the Lab guide.
 
     // TODO: Save the received bytes in a buffer array and print it at the end of the program.
-    volatile int STOP = FALSE;
-    int nBytesBuf = 0;
-    State estado = WAITING_FLAG1;
-    unsigned char a, c;
-
-    while (STOP == FALSE)
-    {
-        // Read one byte from serial port.
-        // NOTE: You must check how many bytes were actually read by reading the return value.
-        // In this example, we assume that the byte is always read, which may not be true.
-        unsigned char byte;
-        int bytes = readByteSerialPort(&byte);
-        if (bytes <= 0) continue;
-        nBytesBuf += bytes;
-
-        printf("Byte received: 0x%02X\n", byte);
-
-        if (estado == WAITING_FLAG1) {
-            if (byte == FLAG) {
-                estado = WAITING_A;
-            }
-        }
-        else if (estado == WAITING_A) {
-            if (byte == A_TX) {
-                estado = WAITING_C;
-                a = byte;
-            }
-            else if (byte == FLAG) {
-            }
-            else {
-                estado = WAITING_FLAG1;
-            }
-        }
-        else if (estado == WAITING_C) {
-            if (byte == C_SET) {
-                estado = WAITING_BCC;
-                c = byte;
-            }
-            else if (byte == FLAG) {
-                estado = WAITING_A;
-            }
-            else {
-                estado = WAITING_FLAG1;
-            }
-        }
-        else if (estado == WAITING_BCC) {
-            if (byte == (a ^ c)) {
-                estado = WAITING_FLAG2;
-            }
-            else if (byte == FLAG) {
-                estado = WAITING_A;
-            }
-            else {
-                estado = WAITING_FLAG1;
-            }
-        }
-        else if (estado == WAITING_FLAG2) {
-            if (byte == FLAG) {
-                STOP = TRUE;
-            }
-            else {
-                estado = WAITING_FLAG1;
-            }
-        }
-
-    }
-
-    unsigned char buf[5];
-
-    buf[0] = FLAG;
-    buf[1] = A_TX; 
-    buf[2] = C_UA;
-    buf[3] = (A_TX ^ C_UA);
-    buf[4] = FLAG; 
-
-    writeBytesSerialPort(buf, 5);
-
-    sleep(1);
-
-    printf("Total bytes received: %d\n", nBytesBuf);
-
-    // Close serial port
-    if (closeSerialPort() < 0)
-    {
-        perror("closeSerialPort");
+    alarmEnabled = TRUE;
+    if (readSframe(A_TX, C_SET, C_SET) < 0) {
+        closeSerialPort();
         return -1;
     }
 
-    printf("Serial port %s closed\n", llParameters.serialPort);
+    if (sendSframe(A_TX, C_UA) != 0) {
+        closeSerialPort();
+        return -1;
+    }
 
     return 0;
 }
@@ -289,11 +225,61 @@ int llOpenRx(LinkLayer llParameters)
 ////////////////////////////////////////////////
 // LLSEND
 ////////////////////////////////////////////////
+static int stuffByte(unsigned char *frame, int j, unsigned char byte)
+{
+    if (byte == FLAG || byte == ESC) {
+        frame[j++] = ESC;
+        frame[j++] = byte ^ XOR_ESC;
+    }
+    else {
+        frame[j++] = byte;
+    }
+    return j;
+}
+
 int llSend(const unsigned char *buf, int bufSize)
 {
-    // TODO: Implement this function
+    if (bufSize > MAX_PAYLOAD_SIZE) return -1;
 
-    return 0;
+    unsigned char frame[2 * MAX_PAYLOAD_SIZE + 7];
+    unsigned char c = (ns == 0) ? C_I0 : C_I1;
+    unsigned char bcc2 = 0;
+    int j = 0;
+
+    frame[j++] = FLAG;
+    frame[j++] = A_TX;
+    frame[j++] = c;
+    frame[j++] = A_TX ^ c;
+
+    for (int i = 0; i < bufSize; i++) {
+        bcc2 ^= buf[i];
+        j = stuffByte(frame, j, buf[i]);
+    }
+
+    j = stuffByte(frame, j, bcc2);
+    frame[j++] = FLAG;
+
+    unsigned char rrOk = (ns == 0) ? C_RR1 : C_RR0;
+    unsigned char rej = (ns == 0) ? C_REJ0 : C_REJ1;
+    int tries = 0;
+
+    while (tries < ll.nRetransmissions) {
+        if (writeBytesSerialPort(frame, j) != j) return -1;
+
+        alarmEnabled = TRUE;
+        alarm(ll.timeout);
+        int resp = readSframe(A_TX, rrOk, rej);
+        alarm(0);
+
+        if (resp == rrOk) {
+            ns = 1 - ns;
+            return bufSize;
+        }
+
+        tries++;
+    }
+
+    return -1;
 }
 
 ////////////////////////////////////////////////
