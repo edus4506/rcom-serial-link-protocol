@@ -34,9 +34,10 @@ int alarmCount = 0;
 
 static LinkLayer ll;
 static int ns = 0;
+static int ns_expected = 0;
 
 
-typedef enum{WAITING_FLAG1, WAITING_A, WAITING_C, WAITING_BCC, WAITING_FLAG2} State;
+typedef enum{WAITING_FLAG1, WAITING_A, WAITING_C, WAITING_BCC, WAITING_FLAG2, READING_DATA} State;
 
 void alarmHandler(int signal)
 {
@@ -114,11 +115,6 @@ int readSframe(unsigned char a, unsigned char c1, unsigned char c2)
 ////////////////////////////////////////////////
 int llOpenTx(LinkLayer llParameters)
 {
-    // ----------------------------------------------------
-    // This example code shows how to open the serial port and send a string.
-    // TODO: Adapt and extend this code according to the specifications of the project.
-    // ----------------------------------------------------
-
     ll = llParameters;
 
     // Set alarm function handler.
@@ -139,11 +135,6 @@ int llOpenTx(LinkLayer llParameters)
     }
 
     printf("Serial port %s opened\n", llParameters.serialPort);
-
-
-    // In non-canonical mode, '\n' does not end the writing.
-    // Test this condition by placing a '\n' in the middle of the buffer.
-    // The whole buffer must be sent even with the '\n'.
 
     volatile int STOP = FALSE;
     int tries = 0;
@@ -187,11 +178,6 @@ int llOpenTx(LinkLayer llParameters)
 
 int llOpenRx(LinkLayer llParameters)
 {
-    // ----------------------------------------------------
-    // This example code shows how to open the serial port and receive a string.
-    // TODO: Adapt and extend this code according to the specifications of the project.
-    // ----------------------------------------------------
-
     ll = llParameters;
 
     if (openSerialPort(llParameters.serialPort, llParameters.baudRate) < 0)
@@ -202,12 +188,6 @@ int llOpenRx(LinkLayer llParameters)
 
     printf("Serial port %s opened\n", llParameters.serialPort);
 
-    // Read from serial port until the 'z' char is received.
-
-    // NOTE: This while() cycle is a simple example showing how to read from the serial port.
-    // It must be changed in order to respect the specifications of the protocol indicated in the Lab guide.
-
-    // TODO: Save the received bytes in a buffer array and print it at the end of the program.
     alarmEnabled = TRUE;
     if (readSframe(A_TX, C_SET, C_SET) < 0) {
         closeSerialPort();
@@ -287,9 +267,98 @@ int llSend(const unsigned char *buf, int bufSize)
 ////////////////////////////////////////////////
 int llReceive(unsigned char *packet)
 {
-    // TODO: Implement this function
+    int isStuffed = FALSE;
+    unsigned char c = 0;
+    int n = 0;
+    State estado = WAITING_FLAG1;
 
-    return 0;
+    alarmEnabled = TRUE;
+
+    while (alarmEnabled) {
+        unsigned char byte;
+        if (readByteSerialPort(&byte) <= 0) continue;
+
+        if (estado == WAITING_FLAG1) {
+            if (byte == FLAG) {
+                n = 0;
+                isStuffed = FALSE;
+                estado = WAITING_A;
+            }
+        }
+        else if (estado == WAITING_A) {
+            if (byte == A_TX) estado = WAITING_C;
+            else if (byte == FLAG) { }
+            else estado = WAITING_FLAG1;
+        }
+        else if (estado == WAITING_C) {
+            if (byte == C_I0 || byte == C_I1 || byte == C_SET) {
+                c = byte;
+                estado = WAITING_BCC;
+            }
+            else if (byte == FLAG) estado = WAITING_A;
+            else estado = WAITING_FLAG1;
+        }
+        else if (estado == WAITING_BCC) {
+            if (byte == (A_TX ^ c)) {
+                if (c == C_SET) estado = WAITING_FLAG2;
+                else estado = READING_DATA;
+            }
+            else if (byte == FLAG) estado = WAITING_A;
+            else estado = WAITING_FLAG1;
+        }
+        else if (estado == WAITING_FLAG2) {
+            if (byte == FLAG) {
+                if (sendSframe(A_TX, C_UA) != 0) return -1;
+            }
+            estado = WAITING_FLAG1;
+        }
+        else if (estado == READING_DATA) {
+            if (isStuffed) {
+                if (n > MAX_PAYLOAD_SIZE) { estado = WAITING_FLAG1; continue; }
+                packet[n++] = byte ^ XOR_ESC;
+                isStuffed = FALSE;
+            }
+            else if (byte == ESC) {
+                isStuffed = TRUE;
+            }
+            else if (byte == FLAG) {
+                if (n == 0) {
+                    isStuffed = FALSE;
+                    estado = WAITING_A;
+                    continue;
+                }
+
+                int nsFrame = (c == C_I1) ? 1 : 0;
+
+                if (nsFrame == ns_expected) {
+                    unsigned char bcc2 = 0;
+                    for (int i = 0; i < n - 1; i++) bcc2 ^= packet[i];
+
+                    if (bcc2 == packet[n - 1]) {
+                        ns_expected = 1 - ns_expected;
+                        unsigned char rr = (ns_expected == 0) ? C_RR0 : C_RR1;
+                        if (sendSframe(A_TX, rr) != 0) return -1;
+                        return n - 1;
+                    }
+
+                    unsigned char rej = (ns_expected == 0) ? C_REJ0 : C_REJ1;
+                    if (sendSframe(A_TX, rej) != 0) return -1;
+                }
+                else {
+                    unsigned char rr = (ns_expected == 0) ? C_RR0 : C_RR1;
+                    if (sendSframe(A_TX, rr) != 0) return -1;
+                }
+
+                estado = WAITING_FLAG1;
+            }
+            else {
+                if (n > MAX_PAYLOAD_SIZE) { estado = WAITING_FLAG1; continue; }
+                packet[n++] = byte;
+            }
+        }
+    }
+
+    return -1;
 }
 
 ////////////////////////////////////////////////
