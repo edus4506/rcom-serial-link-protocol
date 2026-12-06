@@ -174,7 +174,7 @@ int llOpenTx(LinkLayer llParameters)
             closeSerialPort();
             return -1;
         }
-        
+
 
         alarmEnabled = TRUE;
         alarm(llParameters.timeout);
@@ -400,6 +400,7 @@ int llReceive(unsigned char *packet)
                         return -1;
                     }
                 }
+                
                 else {
                     printf("  <-- %s  duplicate, not delivered\n", frameName(c));
                     duplicates++;
