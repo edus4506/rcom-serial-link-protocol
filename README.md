@@ -99,6 +99,8 @@ We measured the efficiency S (useful bit rate over capacity) on the simulated ca
 
 At 2400 baud one I-frame takes about 4.2 s to send, longer than the 4 s timer, so every frame timed out and the transfer never finished. The theoretical formula follows the measurements but always comes out higher (up to 21.5% with no errors), and it does not predict the loss of efficiency with small frames when there is no delay.
 
+The full report, with the methodology, figures and the table of measurements with errors, is in [docs/report.pdf](docs/report.pdf). It is an English translation of the original, which was written and submitted in European Portuguese.
+
 ## Authors
 
 Eduardo Santos and Tiago Rocha, class 16, RCOM 2026/27 (FEUP). The `cable.c` simulator, the `Makefile` and the skeleton of the source files were provided by the course.
